@@ -1,0 +1,134 @@
+"""Answer a question from retrieved passages, with numbered citations.
+
+The retrieved chunks go into the prompt as numbered sources, each headed by its citation
+("Wipro: Q2 FY27 press release, p. 3"). The model must answer only from them, cite every
+claim as [n], and say so plainly when the sources do not contain the answer. The reply is
+then checked: citations that point at no source are dropped and reported, and an answer
+that cites nothing is flagged as unsupported.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+from ragqa.index import Hit
+from ragqa.llm import LLM, Message
+from ragqa.retrieve import Retriever
+
+NOT_FOUND = "I could not find this in the documents."
+
+SYSTEM_PROMPT = f"""You answer questions about Wipro and HCLTech using only the numbered \
+sources provided, which are excerpts from the companies' investor-relations filings.
+
+Rules:
+- Use only facts stated in the sources. Do not use outside knowledge, and do not guess.
+- Cite every factual sentence with the number of the source it comes from, in square \
+brackets, like [1] or [2][4]. Cite only sources that actually state the fact.
+- Copy figures exactly as written, with their units and currency (for example \
+"₹ in millions", "US$ million", "%"), and say which period they refer to.
+- Check that a source is about the company and period the question asks for. Sources \
+often show several periods side by side; take the figure from the right column.
+- If the sources disagree, say so and cite both.
+- If the sources do not contain the answer, reply with exactly: {NOT_FOUND}
+- Be concise: answer in one to four sentences."""
+
+_CITATION = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
+
+
+def format_sources(hits: list[Hit]) -> str:
+    blocks = []
+    for n, hit in enumerate(hits, 1):
+        c = hit.chunk
+        blocks.append(f"[{n}] {c.citation()}\n{c.text.strip()}")
+    return "\n\n".join(blocks)
+
+
+def build_messages(question: str, hits: list[Hit]) -> list[Message]:
+    user = f"Sources:\n\n{format_sources(hits)}\n\nQuestion: {question}"
+    return [Message("system", SYSTEM_PROMPT), Message("user", user)]
+
+
+def parse_citations(text: str, n_sources: int) -> tuple[list[int], list[int]]:
+    """Source numbers cited in the text, in order of first use: (valid, out of range)."""
+    valid: list[int] = []
+    invalid: list[int] = []
+    for group in _CITATION.findall(text):
+        for num in map(int, re.split(r"\s*[,;]\s*", group)):
+            target = valid if 1 <= num <= n_sources else invalid
+            if num not in target:
+                target.append(num)
+    return valid, invalid
+
+
+def is_not_found(text: str) -> bool:
+    return NOT_FOUND.lower().rstrip(".") in text.lower()
+
+
+@dataclass
+class Answer:
+    question: str
+    text: str
+    hits: list[Hit]
+    cited: list[int] = field(default_factory=list)  # 1-based source numbers
+    invalid_citations: list[int] = field(default_factory=list)
+    not_found: bool = False
+    filters: str = "none"
+    model: str = ""
+    retrieval_ms: float = 0.0
+    generation_ms: float = 0.0
+
+    @property
+    def unsupported(self) -> bool:
+        """An answer that makes claims but cites no source."""
+        return not self.not_found and not self.cited
+
+    def cited_hits(self) -> list[tuple[int, Hit]]:
+        return [(n, self.hits[n - 1]) for n in self.cited]
+
+
+class QAPipeline:
+    """Retrieve, then generate a cited answer."""
+
+    def __init__(self, retriever: Retriever, llm: LLM, k: int = 6, max_tokens: int = 1024) -> None:
+        self.retriever = retriever
+        self.llm = llm
+        self.k = k
+        self.max_tokens = max_tokens
+
+    def ask(self, question: str) -> Answer:
+        start = time.perf_counter()
+        hits = self.retriever.retrieve(question, self.k)
+        retrieval_ms = (time.perf_counter() - start) * 1000
+        filters = getattr(self.retriever, "last_filters", None)
+        described = filters.describe() if filters else "off"
+
+        if not hits:
+            return Answer(
+                question,
+                NOT_FOUND,
+                [],
+                not_found=True,
+                filters=described,
+                model=self.llm.name,
+                retrieval_ms=retrieval_ms,
+            )
+
+        start = time.perf_counter()
+        text = self.llm.complete(build_messages(question, hits), max_tokens=self.max_tokens)
+        generation_ms = (time.perf_counter() - start) * 1000
+        text = text.strip()
+        cited, invalid = parse_citations(text, len(hits))
+        return Answer(
+            question=question,
+            text=text,
+            hits=hits,
+            cited=cited,
+            invalid_citations=invalid,
+            not_found=is_not_found(text),
+            filters=described,
+            model=self.llm.name,
+            retrieval_ms=retrieval_ms,
+            generation_ms=generation_ms,
+        )

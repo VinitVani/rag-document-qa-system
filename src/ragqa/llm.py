@@ -137,10 +137,16 @@ class AnthropicLLM(LLM):
 
 class OllamaLLM(LLM):
     def __init__(
-        self, model: str, base_url: str, timeout: float, client: httpx.Client | None = None
+        self,
+        model: str,
+        base_url: str,
+        timeout: float,
+        client: httpx.Client | None = None,
+        num_ctx: int = 8192,
     ) -> None:
         self._client = client or httpx.Client(base_url=base_url, timeout=timeout)
         self.model = model
+        self.num_ctx = num_ctx  # Ollama defaults to 2048 tokens, too small for RAG prompts
         self.name = f"ollama:{model}"
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 2048) -> str:
@@ -148,7 +154,7 @@ class OllamaLLM(LLM):
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
-            "options": {"temperature": 0, "num_predict": max_tokens},
+            "options": {"temperature": 0, "num_predict": max_tokens, "num_ctx": self.num_ctx},
         }
         try:
             resp = self._client.post("/api/chat", json=payload)
@@ -175,5 +181,7 @@ def get_llm(settings: Settings | None = None) -> LLM:
                 s.anthropic_model, s.anthropic_effort, s.anthropic_fallbacks, s.request_timeout
             )
         case "ollama":
-            return OllamaLLM(s.ollama_model, s.ollama_base_url, s.request_timeout)
+            return OllamaLLM(
+                s.ollama_model, s.ollama_base_url, s.request_timeout, num_ctx=s.ollama_num_ctx
+            )
     raise ValueError(f"Unknown LLM provider: {s.llm_provider}")
