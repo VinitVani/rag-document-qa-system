@@ -12,6 +12,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from ragqa.companies import company_names
 from ragqa.config import get_settings
 from ragqa.embeddings import get_embedder
 from ragqa.filters import parse_filters
@@ -32,7 +33,8 @@ EXAMPLES = [
     "Which Singapore wealth consulting firm did HCLTech agree to acquire in January 2026?",
 ]
 
-st.set_page_config(page_title="Wipro & HCLTech filings Q&A", page_icon="📑", layout="wide")
+TITLE = f"{company_names().replace(' and ', ' & ')} filings Q&A"
+st.set_page_config(page_title=TITLE, page_icon="📑", layout="wide")
 
 
 # ---------------------------------------------------------------- cached resources
@@ -109,6 +111,8 @@ def show_hit(n: int, hit: Hit, cited: bool, key: str) -> None:
 
 
 def show_answer(answer: Answer, key: str) -> None:
+    if answer.sub_queries:
+        st.caption("Searched for: " + " · ".join(answer.sub_queries))
     if answer.not_found:
         st.warning(answer.text)
     else:
@@ -160,10 +164,17 @@ with st.sidebar:
         "to matching documents.",
     )
     k = st.slider("Passages sent to the LLM", 3, 10, 6)
+    decompose = st.toggle(
+        "Split comparisons into sub-searches",
+        value=True,
+        help="For comparisons, ratios and changes over time, the LLM first writes one "
+        "search per fact needed (e.g. each company's profit and headcount).",
+    )
     generate = st.toggle(
         "Generate an answer",
         value=True,
         help="Off: show retrieved passages only (instant, no LLM call).",
+        key="generate",
     )
     st.divider()
     llm_label = {
@@ -175,7 +186,7 @@ with st.sidebar:
     st.caption(f"**LLM:** {llm_label}  \n**Embeddings:** {index.meta.get('embedder', '')}")
     st.caption(
         f"**Corpus:** {index.meta.get('num_docs', 0):,} documents, {len(index.chunks):,} "
-        "passages from Wipro and HCLTech investor-relations filings, FY2000-FY2027."
+        f"passages from {company_names()} investor-relations filings."
     )
     if settings.llm_provider == "ollama":
         st.caption("Local models can take a minute or more per answer on a laptop.")
@@ -183,7 +194,7 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- main
 
-st.title("Wipro & HCLTech filings Q&A")
+st.title(TITLE)
 st.caption(
     "Answers come only from the companies' annual reports, results, earnings calls and "
     "filings. Every claim cites the passage it came from; open a source to check it."
@@ -207,7 +218,9 @@ with ask_tab:
         if generate:
             with st.spinner("Retrieving passages and writing the answer..."):
                 try:
-                    answer = QAPipeline(retriever, load_llm(), k=k).ask(question.strip())
+                    llm = load_llm()
+                    planner = llm if decompose else None
+                    answer = QAPipeline(retriever, llm, k=k, planner=planner).ask(question.strip())
                 except LLMError as e:
                     st.error(f"The LLM failed: {e}")
                     st.stop()

@@ -1,0 +1,21 @@
+{
+  "companies": [
+    {
+      "name": "Wipro",
+      "aliases": ["wipro"],
+      "fiscal_year_start_month": 4
+    },
+    {
+      "name": "HCLTech",
+      "aliases": ["hcl tech", "hcl technologies", "hcl"],
+      "fiscal_year_start_month": 4,
+      "earlier_calendars": [
+        {
+          "before": "2016-04",
+          "fiscal_year_start_month": 7,
+          "note": "July-June until FY15; FY16 was a nine-month year (Jul 2015 - Mar 2016)"
+        }
+      ]
+    }
+  ]
+}

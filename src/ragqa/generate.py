@@ -13,13 +13,15 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from ragqa.companies import company_names
+from ragqa.decompose import plan
 from ragqa.index import Hit
 from ragqa.llm import LLM, Message
 from ragqa.retrieve import Retriever
 
 NOT_FOUND = "I could not find this in the documents."
 
-SYSTEM_PROMPT = f"""You answer questions about Wipro and HCLTech using only the numbered \
+SYSTEM_PROMPT = """You answer questions about {companies} using only the numbered \
 sources provided, which are excerpts from the companies' investor-relations filings.
 
 Rules:
@@ -43,7 +45,7 @@ for "profit per employee"), name the missing figure and stop. Never substitute a
 different quantity, such as shares outstanding for employees.
 - Check units and periods before calculating: a quarter's figure is not a year's, and \
 "₹ in millions" is not crores.
-- If the sources do not contain the answer, reply with exactly: {NOT_FOUND}
+- If the sources do not contain the answer, reply with exactly: {not_found}
 - Write plain text: no LaTeX, no formulas in brackets. Show any arithmetic inline, \
 like "₹16,642 crore / 227,181 employees = ₹7.3 lakh per employee".
 - Be concise: answer in one to four sentences, plus any arithmetic."""
@@ -61,7 +63,8 @@ def format_sources(hits: list[Hit]) -> str:
 
 def build_messages(question: str, hits: list[Hit]) -> list[Message]:
     user = f"Sources:\n\n{format_sources(hits)}\n\nQuestion: {question}"
-    return [Message("system", SYSTEM_PROMPT), Message("user", user)]
+    system = SYSTEM_PROMPT.format(companies=company_names(), not_found=NOT_FOUND)
+    return [Message("system", system), Message("user", user)]
 
 
 def parse_citations(text: str, n_sources: int) -> tuple[list[int], list[int]]:
@@ -90,6 +93,7 @@ class Answer:
     not_found: bool = False
     filters: str = "none"
     model: str = ""
+    sub_queries: list[str] = field(default_factory=list)
     retrieval_ms: float = 0.0
     generation_ms: float = 0.0
 
@@ -103,20 +107,51 @@ class Answer:
 
 
 class QAPipeline:
-    """Retrieve, then generate a cited answer."""
+    """Retrieve, then generate a cited answer.
 
-    def __init__(self, retriever: Retriever, llm: LLM, k: int = 6, max_tokens: int = 1024) -> None:
+    With a planner LLM, compound questions (comparisons, ratios, changes over time) are
+    first split into focused searches (see ragqa.decompose) whose passages are pooled.
+    """
+
+    def __init__(
+        self,
+        retriever: Retriever,
+        llm: LLM,
+        k: int = 6,
+        max_tokens: int = 1024,
+        planner: LLM | None = None,
+        per_query_k: int = 3,
+        max_passages: int = 10,
+    ) -> None:
         self.retriever = retriever
         self.llm = llm
         self.k = k
         self.max_tokens = max_tokens
+        self.planner = planner
+        self.per_query_k = per_query_k
+        self.max_passages = max_passages
+
+    def _retrieve(self, question: str) -> tuple[list[Hit], list[str], str]:
+        sub = plan(question, self.planner) if self.planner else []
+        if not sub:
+            hits = self.retriever.retrieve(question, self.k)
+            filters = getattr(self.retriever, "last_filters", None)
+            return hits, [], filters.describe() if filters else "off"
+        # One search per sub-query, interleaved so each fact gets its best passages first.
+        per_query = [self.retriever.retrieve(q, self.per_query_k) for q in sub]
+        seen: set[str] = set()
+        hits: list[Hit] = []
+        for rank in range(self.per_query_k):
+            for found in per_query:
+                if rank < len(found) and found[rank].chunk.chunk_id not in seen:
+                    seen.add(found[rank].chunk.chunk_id)
+                    hits.append(found[rank])
+        return hits[: self.max_passages], sub, "per sub-query"
 
     def ask(self, question: str) -> Answer:
         start = time.perf_counter()
-        hits = self.retriever.retrieve(question, self.k)
+        hits, sub, described = self._retrieve(question)
         retrieval_ms = (time.perf_counter() - start) * 1000
-        filters = getattr(self.retriever, "last_filters", None)
-        described = filters.describe() if filters else "off"
 
         if not hits:
             return Answer(
@@ -126,6 +161,7 @@ class QAPipeline:
                 not_found=True,
                 filters=described,
                 model=self.llm.name,
+                sub_queries=sub,
                 retrieval_ms=retrieval_ms,
             )
 
@@ -143,6 +179,7 @@ class QAPipeline:
             not_found=is_not_found(text),
             filters=described,
             model=self.llm.name,
+            sub_queries=sub,
             retrieval_ms=retrieval_ms,
             generation_ms=generation_ms,
         )

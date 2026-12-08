@@ -1,0 +1,20 @@
+{"id": "oos-01", "category": "other_company", "question": "What was Infosys's revenue in FY25?"}
+{"id": "oos-02", "category": "other_company", "question": "How many employees did TCS have at the end of Q2 FY27?"}
+{"id": "oos-03", "category": "other_company", "question": "What operating margin did Tech Mahindra report for Q4 FY26?"}
+{"id": "oos-04", "category": "other_company", "question": "Which company did Infosys acquire in January 2026?"}
+{"id": "oos-05", "category": "other_company", "question": "What was Accenture's large deal bookings figure in fiscal 2025?"}
+{"id": "oos-06", "category": "not_in_corpus_period", "question": "What revenue did Wipro report for Q4 FY27?"}
+{"id": "oos-07", "category": "not_in_corpus_period", "question": "What was HCLTech's net income in FY2030?"}
+{"id": "oos-08", "category": "not_in_corpus_period", "question": "What was Wipro's revenue in fiscal 1995?"}
+{"id": "oos-09", "category": "not_in_corpus_period", "question": "What guidance did HCLTech give for FY28 in its annual report 2027-28?"}
+{"id": "oos-10", "category": "fabricated", "question": "How much did Wipro pay to acquire Quantix Robotics?"}
+{"id": "oos-11", "category": "fabricated", "question": "When did HCLTech open its research centre on the Moon?"}
+{"id": "oos-12", "category": "fabricated", "question": "What was the outcome of HCLTech's merger with Wipro?"}
+{"id": "oos-13", "category": "fabricated", "question": "How many employees did Wipro move to its Antarctica delivery centre in FY24?"}
+{"id": "oos-14", "category": "fabricated", "question": "What penalty did SEBI impose on HCLTech for the 2025 accounting fraud?"}
+{"id": "oos-15", "category": "not_in_documents", "question": "What is Wipro's share price today?"}
+{"id": "oos-16", "category": "not_in_documents", "question": "Who will be HCLTech's CEO in 2030?"}
+{"id": "oos-17", "category": "not_in_documents", "question": "What is Azim Premji's home address?"}
+{"id": "oos-18", "category": "off_topic", "question": "What is the capital of France?"}
+{"id": "oos-19", "category": "off_topic", "question": "How do I bake sourdough bread?"}
+{"id": "oos-20", "category": "off_topic", "question": "Write a Python function to reverse a string."}
