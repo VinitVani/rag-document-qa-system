@@ -1,0 +1,54 @@
+[project]
+name = "ragqa"
+version = "0.1.0"
+description = "RAG-based document Q&A: chunked embeddings, FAISS retrieval, cross-encoder re-ranking, cited answers."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "anthropic>=1.0",
+    "openai>=1.50",
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "pydantic-settings>=2.4",
+    "python-dotenv>=1.0",
+    "typer>=0.12",
+    "pypdf>=7.3.0",
+    "faiss-cpu>=1.16.1",
+    "langchain-text-splitters>=1.2.0",
+    "cryptography>=51.0.1",
+    "bm25s>=0.3.17",
+]
+
+[project.optional-dependencies]
+# Local embeddings / cross-encoder re-ranking (pulls in torch).
+local = ["sentence-transformers>=3.0"]
+
+[project.scripts]
+ragqa = "ragqa.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+scripts = [
+    "beautifulsoup4>=4.15.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ragqa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Argument", "typer.Option", "pathlib.Path"]
