@@ -13,6 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from ragqa.calc import fill
 from ragqa.companies import company_names
 from ragqa.decompose import plan
 from ragqa.index import Hit
@@ -46,8 +47,12 @@ different quantity, such as shares outstanding for employees.
 - Check units and periods before calculating: a quarter's figure is not a year's, and \
 "₹ in millions" is not crores.
 - If the sources do not contain the answer, reply with exactly: {not_found}
-- Write plain text: no LaTeX, no formulas in brackets. Show any arithmetic inline, \
-like "₹16,642 crore / 227,181 employees = ₹7.3 lakh per employee".
+- Write plain text: no LaTeX, no formulas in brackets.
+- Never do arithmetic yourself. Write every calculation as {{{{calc: expression}}}} with \
+plain numbers in base units (put unit conversions inside the expression: crore = \
+10000000, million = 1000000, lakh = 100000); the system replaces it with the exact \
+result. Example: "₹16,642 crore / 227,181 employees = ₹{{{{calc: 16642 * 10000000 / \
+227181}}}} per employee". Do not restate or round a computed value afterwards.
 - Be concise: answer in one to four sentences, plus any arithmetic."""
 
 _CITATION = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
@@ -61,8 +66,10 @@ def format_sources(hits: list[Hit]) -> str:
     return "\n\n".join(blocks)
 
 
-def build_messages(question: str, hits: list[Hit]) -> list[Message]:
+def build_messages(question: str, hits: list[Hit], note: str = "") -> list[Message]:
     user = f"Sources:\n\n{format_sources(hits)}\n\nQuestion: {question}"
+    if note:
+        user += f"\n\nNote: {note}"
     system = SYSTEM_PROMPT.format(companies=company_names(), not_found=NOT_FOUND)
     return [Message("system", system), Message("user", user)]
 
@@ -94,6 +101,7 @@ class Answer:
     filters: str = "none"
     model: str = ""
     sub_queries: list[str] = field(default_factory=list)
+    calculations: int = 0  # {{calc: ...}} expressions computed in code
     retrieval_ms: float = 0.0
     generation_ms: float = 0.0
 
@@ -136,7 +144,10 @@ class QAPipeline:
         if not sub:
             hits = self.retriever.retrieve(question, self.k)
             filters = getattr(self.retriever, "last_filters", None)
-            return hits, [], filters.describe() if filters else "off"
+            described = filters.describe() if filters else "off"
+            if getattr(self.retriever, "last_fallback", False):
+                described += " (no matching documents; searched everything)"
+            return hits, [], described
         # One search per sub-query, interleaved so each fact gets its best passages first.
         per_query = [self.retriever.retrieve(q, self.per_query_k) for q in sub]
         seen: set[str] = set()
@@ -166,9 +177,17 @@ class QAPipeline:
             )
 
         start = time.perf_counter()
-        text = self.llm.complete(build_messages(question, hits), max_tokens=self.max_tokens)
+        note = ""
+        if "no matching documents" in described:
+            note = (
+                "The documents contain no filings for the company or period named in the "
+                "question. The sources above are from other periods: do not present any of "
+                "their figures as the answer for the period asked about."
+            )
+        messages = build_messages(question, hits, note)
+        text = self.llm.complete(messages, max_tokens=self.max_tokens)
         generation_ms = (time.perf_counter() - start) * 1000
-        text = text.strip()
+        text, calculations = fill(text.strip())
         cited, invalid = parse_citations(text, len(hits))
         return Answer(
             question=question,
@@ -180,6 +199,7 @@ class QAPipeline:
             filters=described,
             model=self.llm.name,
             sub_queries=sub,
+            calculations=calculations,
             retrieval_ms=retrieval_ms,
             generation_ms=generation_ms,
         )

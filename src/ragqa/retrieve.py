@@ -222,10 +222,14 @@ class FilteredRetriever(Retriever):
             for name in companies
         }
         self.last_filters: QueryFilters | None = None
+        # True when the question named a company/period the corpus has nothing for, so the
+        # search ran unfiltered: the answer step must be told the passages are off-period.
+        self.last_fallback = False
 
     def retrieve(self, query: str, k: int = 5, allowed: np.ndarray | None = None) -> list[Hit]:
         filters = parse_filters(query)
         self.last_filters = filters
+        self.last_fallback = False
         mask = allowed
         if not filters.is_empty():
             fmask = filters.mask(self.chunks, self.latest_years)
@@ -233,6 +237,8 @@ class FilteredRetriever(Retriever):
                 fmask &= allowed
             if fmask.any():
                 mask = fmask
+            else:
+                self.last_fallback = True
         companies = [c for c in sorted(filters.companies) if c in self.by_company]
         if len(companies) < 2:
             return self.base.retrieve(expand(query), k, mask)

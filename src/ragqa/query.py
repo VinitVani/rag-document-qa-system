@@ -25,6 +25,9 @@ GLOSSARY: list[tuple[str, str]] = [
         "gross cash net cash cash and cash equivalents",
     ),
     (r"\b(staff|workforce|staff strength|number of people)\b", "headcount total employees"),
+    # The two companies word it differently: "Total Number of Employees" (Wipro annual
+    # report) vs "Total People Count" (HCLTech releases).
+    (r"\bhead ?count\b", "total number of employees total people count"),
     (r"\b(bottom line)\b", "net income profit after tax"),
     (r"\b(sales|turnover|top line)\b", "revenue"),
     (r"\b(churn|people leaving|quit rate)\b", "attrition"),
