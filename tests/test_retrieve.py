@@ -164,3 +164,33 @@ def test_filtered_retriever_balances_companies():
 
     hits = FilteredRetriever(Ranked(), chunks).retrieve("Wipro or HCLTech: more cash?", 4)
     assert [h.chunk.company for h in hits] == ["HCLTech", "Wipro", "HCLTech", "Wipro"]
+
+
+def test_filtered_retriever_reports_fallback():
+    from ragqa.retrieve import FilteredRetriever
+
+    chunks = [
+        Chunk(
+            "w",
+            "w",
+            "t",
+            "press_release",
+            "",
+            1,
+            "1",
+            "revenue",
+            company="Wipro",
+            fiscal_year="FY26",
+            quarter="Q4",
+        )
+    ]
+
+    class All:
+        def retrieve(self, query, k=5, allowed=None):
+            return [Hit(chunks[0], 1.0)]
+
+    r = FilteredRetriever(All(), chunks)
+    r.retrieve("Wipro revenue Q4 FY26")
+    assert not r.last_fallback
+    r.retrieve("Wipro revenue Q4 FY27")  # no such period in the corpus
+    assert r.last_fallback

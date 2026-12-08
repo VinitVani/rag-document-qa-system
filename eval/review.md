@@ -726,8 +726,9 @@
 ## wipro-fy17-20-f-p75-c0
 - **Status:** kept (test)
 - **Source:** Wipro | 20-F | FY17 | form_20f | p. 73
-- **Q:** How many shares of Wipro are held by Hasham Traders, the partnership firm in which Mr. Premji is a partner?
-- **A:** `370,956,000`  (none;  FY17; 14 matching chunks)
+- **Q:** How many shares of Wipro did Hasham Traders, the partnership firm in which Mr. Premji is a partner, hold as of March 31, 2017?
+- **A:** `370,956,000`  (date;  FY17; 14 matching chunks)
+- **Notes:** Date added after the answer eval: the holding changes over time (bonus issues).
 
 > (1) Includes **370,956,000** shares held by Hasham Traders (a partnership firm), of which Mr. Premji is a partner, 452,906,791 shares held by Prazim Traders (a partnership firm), of which Mr. Premji is a partner, 451,619,790 shares held by Zash Traders (a partnership firm), of which Mr. Premji is a partner, 562,998 shares held by Hasham Investment and Trading Company Pvt. Ltd., of which Mr. Premji is a director, 399,065,641 shares held by Azim Premji Trust, of which Azim Premji Trustee Company Private Limited is the trustee company, of which Mr. Premji is a director and sole shareholder of the trustee company, and 95,419,432 shares held jointly by Mr. Premji and members of his immediate family. In addition 10,069,955 shares are held by Azim Premji Philanthropic Initiatives Pvt. Ltd. (formerly Azim Premji Foundation (I) Pvt. Ltd). Mr. Premji disclaims beneficial ownership of 10,069,955 shares held by Azim Premji Philanthropic Initiatives Pvt. Ltd. (formerly Azim Premji Foundation (I) Pvt. Ltd) and 399,065,641 shares held by Azim Premji Trust. (2) Mr. T K Kurien retired from the Board as Executive Vice-Chairman effective January 31, 2017. Share ownership disclosed
 

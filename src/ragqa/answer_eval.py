@@ -39,9 +39,12 @@ differ, e.g. "16,642 crore" vs "₹16,642 Crores")
 mixed with a wrong one
    - "wrong": a different answer
    - "not_found": the system said it could not find the answer
-2. faithful - true if every factual claim in the system's answer is stated in the cited \
-passages (or the system said it could not find the answer); false if any claim is \
-missing from or contradicted by them.
+2. faithful - true only if every figure and claim in the system's answer appears in a \
+cited passage as the same item, for the same period, in the same unit. A number copied \
+from the wrong row or column (e.g. "loans and borrowings" given as "total liabilities", \
+goodwill given as intangible assets), or with the wrong unit (thousands read as \
+millions), is NOT faithful even though the digits appear in the passage. If the system \
+said it could not find the answer, faithful is true.
 
 Reply with only a JSON object:
 {"correctness": "...", "faithful": true or false, "reason": "one short sentence"}"""

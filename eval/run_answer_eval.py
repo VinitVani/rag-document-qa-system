@@ -33,7 +33,7 @@ from ragqa.embeddings import get_embedder  # noqa: E402
 from ragqa.evaluate import load_gold  # noqa: E402
 from ragqa.generate import QAPipeline  # noqa: E402
 from ragqa.index import VectorIndex  # noqa: E402
-from ragqa.llm import get_llm  # noqa: E402
+from ragqa.llm import OpenAILLM, get_llm  # noqa: E402
 from ragqa.retrieve import MODES, Retrievers  # noqa: E402
 
 RESULTS = ROOT / "eval" / "results"
@@ -54,6 +54,11 @@ def main() -> None:
     ap.add_argument("--no-out-of-scope", action="store_true")
     ap.add_argument("--fresh", action="store_true", help="Ignore saved answers")
     ap.add_argument("--no-decompose", action="store_true", help="Never split questions")
+    ap.add_argument(
+        "--judge-model",
+        default="",
+        help="OpenAI model for the judge (default: the answering LLM, which grades itself)",
+    )
     args = ap.parse_args()
 
     s = get_settings()
@@ -62,7 +67,12 @@ def main() -> None:
     index = VectorIndex.load(index_dir, embedder)
     retriever = Retrievers(index, embedder, index_dir).get(args.mode, not args.no_filters)
     llm = get_llm(s)
-    judge = None if args.no_judge else llm
+    if args.no_judge:
+        judge = None
+    elif args.judge_model:
+        judge = OpenAILLM(args.judge_model, s.request_timeout)
+    else:
+        judge = llm
     planner = None if args.no_decompose else llm
     pipeline = QAPipeline(retriever, llm, k=args.k, planner=planner)
 
@@ -109,7 +119,7 @@ def main() -> None:
         "# Answer evaluation",
         "",
         f"LLM `{llm.name}`, retrieval `{config}`, k={args.k}, split `{args.split}`. "
-        f"Judge: {'none' if judge is None else llm.name}. "
+        f"Judge: {'none' if judge is None else judge.name}. "
         f"Generated {datetime.now():%Y-%m-%d %H:%M}.",
         "",
         f"## Gold questions ({m['n_gold']})",
@@ -145,12 +155,14 @@ def main() -> None:
         f"out-of-scope abstained {pct['abstained_out_of_scope']} "
         f"({time.time() - start:.0f} s for {len(todo)} new)"
     )
-    usage = getattr(llm, "usage", None)
-    if usage:
-        print(
-            f"Tokens this run: {usage['input_tokens']:,} in, {usage['output_tokens']:,} out, "
-            f"{usage['calls']} calls"
-        )
+    models = [("answers", llm)] + ([("judge", judge)] if judge not in (None, llm) else [])
+    for role, model in models:
+        usage = getattr(model, "usage", None)
+        if usage:
+            print(
+                f"Tokens ({role}, {model.name}): {usage['input_tokens']:,} in, "
+                f"{usage['output_tokens']:,} out, {usage['calls']} calls"
+            )
     print(f"Report: {(RESULTS / 'answer_report.md').relative_to(ROOT)}")
 
 

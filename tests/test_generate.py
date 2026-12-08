@@ -86,3 +86,14 @@ def test_pipeline_without_hits_skips_llm():
     llm = ScriptedLLM("should not be called")
     answer = QAPipeline(FixedRetriever([]), llm).ask("q")
     assert answer.not_found and llm.calls == []
+
+
+def test_off_period_fallback_is_flagged_to_the_model():
+    class Fallback(FixedRetriever):
+        last_filters = None
+        last_fallback = True
+
+    llm = ScriptedLLM(NOT_FOUND)
+    answer = QAPipeline(Fallback(HITS), llm).ask("Wipro revenue in Q4 FY27?")
+    assert "no matching documents" in answer.filters
+    assert "no filings for the company or period" in llm.calls[0][1].content
