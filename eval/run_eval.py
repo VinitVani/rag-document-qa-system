@@ -30,9 +30,19 @@ from ragqa.config import get_settings  # noqa: E402
 from ragqa.embeddings import get_embedder  # noqa: E402
 from ragqa.evaluate import load_gold, relevant_ids, run, summarize  # noqa: E402
 from ragqa.index import VectorIndex  # noqa: E402
-from ragqa.retrieve import MODES, Retrievers  # noqa: E402
+from ragqa.retrieve import MODES, FilteredRetriever, Retriever, Retrievers  # noqa: E402
 
 RESULTS = ROOT / "eval" / "results"
+
+
+class FigureLookup(Retriever):
+    """Scores FilteredRetriever.retrieve_figure through the ordinary retrieve() call."""
+
+    def __init__(self, filtered: FilteredRetriever) -> None:
+        self.filtered = filtered
+
+    def retrieve(self, query, k=5, allowed=None):
+        return self.filtered.retrieve_figure(query, k)
 
 
 def table(rows: list[tuple[str, dict]], cols: list[str]) -> list[str]:
@@ -48,6 +58,13 @@ def main() -> None:
     ap.add_argument("--split", default="test", choices=["test", "dev", "all"])
     ap.add_argument("--modes", default=",".join(MODES))
     ap.add_argument("--gold", type=Path, default=ROOT / "eval" / "qa_gold.jsonl")
+    ap.add_argument("--name", default="", help="Suffix for the output files (report_<name>.md)")
+    ap.add_argument("--filters-only", action="store_true", help="Skip the unfiltered runs")
+    ap.add_argument(
+        "--figure",
+        action="store_true",
+        help="Also score filtered modes with retrieve_figure (the lookup used for sub-queries)",
+    )
     args = ap.parse_args()
 
     s = get_settings()
@@ -65,7 +82,7 @@ def main() -> None:
     all_results = []
     summary: list[tuple[str, dict]] = []
     for mode in args.modes.split(","):
-        for use_filters in (False, True):
+        for use_filters in (True,) if args.filters_only else (False, True):
             name = f"{mode}{' +filters' if use_filters else ''}"
             retriever = retrievers.get(mode, use_filters)  # type: ignore[arg-type]
             retriever.retrieve(items[0].question, 10)  # warm-up: load models outside timing
@@ -76,9 +93,21 @@ def main() -> None:
             print(
                 f"  {name:24s} R@5 {m['recall@5']:.3f}  MRR {m['mrr@10']:.3f}  {m['p50_ms']:.0f} ms"
             )
+            if args.figure and use_filters:
+                name = f"{mode} +filters +figure"
+                figure = FigureLookup(retriever)  # type: ignore[arg-type]
+                results = run(figure, items, index.chunks, name, relevant=relevant)
+                all_results += results
+                summary.append((name, summarize(results)))
+                m = summary[-1][1]
+                print(
+                    f"  {name:24s} R@5 {m['recall@5']:.3f}  MRR {m['mrr@10']:.3f}  "
+                    f"{m['p50_ms']:.0f} ms"
+                )
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    with (RESULTS / "per_query.csv").open("w", newline="") as f:
+    suffix = f"_{args.name}" if args.name else ""
+    with (RESULTS / f"per_query{suffix}.csv").open("w", newline="") as f:
         fields = [
             "id",
             "config",
@@ -131,8 +160,9 @@ def main() -> None:
     misses = [r for r in best_results if not r.rank]
     lines += ["", f"### Misses for `{best}` ({len(misses)})", ""]
     lines += [f"- `{r.id}`: {by_id[r.id].question} (answer `{by_id[r.id].answer}`)" for r in misses]
-    (RESULTS / "report.md").write_text("\n".join(lines) + "\n")
-    print(f"Report: {(RESULTS / 'report.md').relative_to(ROOT)}")
+    report = RESULTS / f"report{suffix}.md"
+    report.write_text("\n".join(lines) + "\n")
+    print(f"Report: {report.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

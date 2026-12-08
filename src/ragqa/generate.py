@@ -55,6 +55,22 @@ result. Example: "₹16,642 crore / 227,181 employees = ₹{{{{calc: 16642 * 100
 227181}}}} per employee". Do not restate or round a computed value afterwards.
 - Be concise: answer in one to four sentences, plus any arithmetic."""
 
+CHECK_PROMPT = """You check one thing in a draft answer: that its conclusion agrees \
+with its own computed numbers. The calculations were done by code after the draft was \
+written, so the writer chose words like "higher", "more", "increased" or "decreased" \
+before seeing the results, and may have chosen wrong.
+
+Return the draft with only those comparison words and conclusions corrected to match \
+the computed numbers. Keep every figure, unit, citation like [2] and sentence otherwise \
+exactly as it is. Add no information. If the conclusion already agrees, return the \
+draft unchanged. Reply with the answer text only."""
+
+
+def check_messages(question: str, draft: str) -> list[Message]:
+    user = f"Question: {question}\n\nDraft answer (numbers computed by code):\n{draft}"
+    return [Message("system", CHECK_PROMPT), Message("user", user)]
+
+
 _CITATION = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
 
 
@@ -84,6 +100,22 @@ def parse_citations(text: str, n_sources: int) -> tuple[list[int], list[int]]:
             if num not in target:
                 target.append(num)
     return valid, invalid
+
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def keeps_facts(draft: str, rewrite: str, n_sources: int) -> bool:
+    """True if a rewrite has the draft's numbers and citations, so only wording changed."""
+
+    def numbers(text: str) -> list[str]:
+        return sorted(n.replace(",", "") for n in _NUMBER.findall(_CITATION.sub("", text)))
+
+    return (
+        bool(rewrite.strip())
+        and numbers(rewrite) == numbers(draft)
+        and parse_citations(rewrite, n_sources) == parse_citations(draft, n_sources)
+    )
 
 
 def is_not_found(text: str) -> bool:
@@ -149,7 +181,10 @@ class QAPipeline:
                 described += " (no matching documents; searched everything)"
             return hits, [], described
         # One search per sub-query, interleaved so each fact gets its best passages first.
-        per_query = [self.retriever.retrieve(q, self.per_query_k) for q in sub]
+        # Sub-queries are single-figure lookups, so a retriever that can favour the
+        # documents stating headline figures does (FilteredRetriever.retrieve_figure).
+        search = getattr(self.retriever, "retrieve_figure", self.retriever.retrieve)
+        per_query = [search(q, self.per_query_k) for q in sub]
         seen: set[str] = set()
         hits: list[Hit] = []
         for rank in range(self.per_query_k):
@@ -186,8 +221,12 @@ class QAPipeline:
             )
         messages = build_messages(question, hits, note)
         text = self.llm.complete(messages, max_tokens=self.max_tokens)
-        generation_ms = (time.perf_counter() - start) * 1000
         text, calculations = fill(text.strip())
+        if calculations and not is_not_found(text):
+            checked = self.llm.complete(check_messages(question, text), max_tokens=self.max_tokens)
+            if keeps_facts(text, checked, len(hits)):
+                text = checked.strip()
+        generation_ms = (time.perf_counter() - start) * 1000
         cited, invalid = parse_citations(text, len(hits))
         return Answer(
             question=question,

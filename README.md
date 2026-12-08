@@ -22,9 +22,9 @@ Re-ranked hybrid search with filters finds a relevant passage in the top 5 for 8
 
 | Question set | n | Correct | Faithful to cited passages | Uncited | Notes |
 |---|---:|---:|---:|---:|---|
-| Single-fact questions | 77 | **85.7%** | 93.5% | 0% | Most errors read the wrong row, column or unit of a table |
+| Single-fact questions | 77 | **88.3%** | 96.1% | 0% | Most errors read the wrong row, column or unit of a table |
 | Out-of-scope questions | 20 | **100% refused** | | | Other companies, future years, events that never happened |
-| Comparison and calculation | 11 | **36%** | 64% | | See [Limitations](#limitations) |
+| Comparison and calculation | 11 | **45%** (gpt-4o: 55%) | 45% (gpt-4o: 64%) | | See [Limitations](#limitations) |
 
 An answer counts as faithful only if every figure in it appears in a cited passage as the same item, for the same period, in the same unit. A digit match from the wrong row of a table counts as unfaithful.
 
@@ -41,10 +41,15 @@ The evaluation was used to find failures, not just to report a score. Each chang
 | Stricter judge (gpt-4o instead of the answering model grading itself) | Faithfulness 100% → 93.5%: the self-grading judge missed real errors (kept) |
 | Removing dates from the search text once the period filter applies | recall@5 0.883 → 0.844 (dropped) |
 | More passages per sub-question in comparisons (3 → 5) | Comparison questions 4/11 → 3/11 correct (dropped) |
+| A larger re-rank pool (30 → 100 candidates) | Headline lookups 0.545 → 0.591 recall@5, main set 0.883 → 0.857, 3x latency (dropped) |
+| Adding "year ended March 31, 2026" to questions that say "FY26" | Main set recall@5 0.883 → 0.766 (dropped) |
+| Reserving result slots for press releases, datasheets and presentations, in every search | Headline lookups 0.545 → 0.727, but main set 0.883 → 0.831 (dropped as a default) |
+| The same, only for the planner's single-figure lookups, with full-year figures taken from Q4 summaries and summary pages widened to the whole page | Headline lookups 0.545 → **0.773** recall@5; comparison answers with gpt-4o 3/11 → 6/11 (kept) |
+| Re-checking the conclusion once the calculations are filled in | The model had been choosing "higher" or "lower" before seeing the computed numbers (kept; it may change only wording, and code rejects a rewrite that changes any number or citation) |
 
 ## Limitations
 
-- **Comparison questions are weak.** On the 11 hand-verified comparison and calculation questions ([eval/multihop.jsonl](eval/multihop.jsonl)), gpt-4o-mini gets 3 to 5 right, depending on the setup. Splitting a question into sub-questions doesn't help yet. Swapping in gpt-4o changes the failure, not the score: it also gets 3 right, but mostly says "not found" where gpt-4o-mini guessed wrong. So the bottleneck is retrieval: the headline figures sit in short press-release highlight lists, which lose out to long annual reports in which the same terms appear hundreds of times.
+- **Comparison questions are still weak.** On the 11 hand-verified comparison and calculation questions ([eval/multihop.jsonl](eval/multihop.jsonl)), gpt-4o-mini gets 5 right and gpt-4o gets 6 plus 1 partial. The first diagnosis was retrieval: headline figures sit in short press-release highlight lists, which lost out to the 20-F and annual report of the same year, the two documents that filled 70-80% of the top 100 results. A 22-question headline-lookup set ([eval/headline_gold.jsonl](eval/headline_gold.jsonl), a diagnostic built from these failures, so not held out) measures that: the best single search finds the figure in the top 5 only 55% of the time. Routing the planner's lookups to summary documents raised this to 77%. Most remaining failures are now in reading: one company's figure attributed to the other, and a datasheet whose layout separates the headcount from its label. That points at table-aware extraction and a stronger answering model.
 - **Tables lose their structure.** pypdf flattens tables into lines of numbers, so a figure can end up several lines away from its label. Most wrong single-fact answers come from reading the wrong row, column or unit. The fix is table-aware extraction, which means re-processing the whole corpus.
 - **The gold questions were written by an LLM**, one per sampled chunk, then filtered by code checks: the answer must be copied verbatim from the chunk, the company must be named, and the answer must be distinctive. A human review of every item ([eval/review.md](eval/review.md)) is pending. The comparison set's answers were looked up and computed by hand.
 - **Small samples.** With 77 questions, each one is worth 1.3 points, so differences of about 3 points between runs are noise. The comparison set is 11 questions.
@@ -93,6 +98,8 @@ Re-running the evaluations:
 uv run python eval/run_eval.py                                     # retrieval: every mode, with and without filters
 uv run python eval/run_answer_eval.py --judge-model gpt-4o         # answers + out-of-scope (~$0.25 per run)
 uv run python eval/run_answer_eval.py --set multihop --judge-model gpt-4o
+uv run python eval/run_eval.py --gold eval/headline_gold.jsonl --split all --name headline \
+    --modes bm25,hybrid+rerank --filters-only --figure          # headline-figure lookups
 ```
 
 Answer runs are saved line by line, so an interrupted run resumes where it stopped.
@@ -143,6 +150,8 @@ The sidebar switches retrieval mode, filters, question splitting and answer gene
 - **Not-found sentinel.** If the passages don't answer the question, the model must reply with a fixed "not found" sentence, which the code detects.
 - **Arithmetic in code.** For ratios, differences and per-employee figures, the model writes `{{calc: 131974 / 242156}}`. Code evaluates it with an AST walk that allows only arithmetic, and the result goes into the answer.
 - **Question splitting.** A compound question ("profit per employee", "compare", "from FY25 to FY26") goes to an LLM planner. It writes up to four self-contained sub-questions, one company and one figure each. Their passages are pooled for one answer.
+- **Figure lookups.** Each sub-question alternates results between summary documents (press releases, datasheets, investor presentations) and the ordinary search. A full-year figure is looked for in that year's Q4 results. A summary-document hit is widened to the rest of its page, because highlight lists are often split across chunks.
+- **Conclusion check.** When an answer contains calculations, the filled-in draft goes back to the model to correct comparison words ("higher", "increased") against the computed numbers. Code accepts the rewrite only if every number and citation is unchanged.
 
 ### Providers
 
@@ -157,7 +166,7 @@ Set these in `.env`:
 - **OpenAI credentials:** set `OPENAI_API_KEY`.
 - **Local models:** run `ollama serve` and `ollama pull qwen2.5:7b`. They work, but a 7B model on a 16 GB laptop takes minutes per answer and makes more unit and arithmetic errors.
 
-The results above use local embeddings and OpenAI for answers and grading. 132 tests run offline in mock mode.
+The results above use local embeddings and OpenAI for answers and grading. 137 tests run offline in mock mode.
 
 ## Dataset
 

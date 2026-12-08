@@ -97,3 +97,37 @@ def test_off_period_fallback_is_flagged_to_the_model():
     answer = QAPipeline(Fallback(HITS), llm).ask("Wipro revenue in Q4 FY27?")
     assert "no matching documents" in answer.filters
     assert "no filings for the company or period" in llm.calls[0][1].content
+
+
+class SequenceLLM(ScriptedLLM):
+    def __init__(self, *replies: str) -> None:
+        super().__init__("")
+        self.replies = list(replies)
+
+    def complete(self, messages, *, max_tokens=2048):
+        self.calls.append(messages)
+        return self.replies.pop(0)
+
+
+def test_conclusion_is_checked_after_calculation():
+    draft = "A is 10 [1] and B is 4 [2]; A - B = {{calc: 10 - 4}}, so B is higher."
+    fixed = "A is 10 [1] and B is 4 [2]; A - B = 6, so A is higher."
+    llm = SequenceLLM(draft, fixed)
+    answer = QAPipeline(FixedRetriever(HITS), llm).ask("Which is higher?")
+    assert answer.text == fixed
+    assert answer.calculations == 1
+    assert len(llm.calls) == 2
+    assert "A - B = 6, so B is higher." in llm.calls[1][1].content  # sees the result
+
+
+def test_check_rewrite_that_changes_figures_is_rejected():
+    draft = "A is 10 [1] and B is 4 [2]; A - B = {{calc: 10 - 4}}."
+    llm = SequenceLLM(draft, "A is 12 [1] and B is 4 [2]; A - B = 8.")
+    answer = QAPipeline(FixedRetriever(HITS), llm).ask("q")
+    assert answer.text == "A is 10 [1] and B is 4 [2]; A - B = 6."
+
+
+def test_no_check_without_calculation():
+    llm = SequenceLLM("Revenue was $2,611.3 million [1].")
+    QAPipeline(FixedRetriever(HITS), llm).ask("q")
+    assert len(llm.calls) == 1
