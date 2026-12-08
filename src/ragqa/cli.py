@@ -14,6 +14,7 @@ from ragqa.build import build_index
 from ragqa.config import get_settings
 from ragqa.embeddings import get_embedder
 from ragqa.filters import parse_filters
+from ragqa.generate import QAPipeline
 from ragqa.index import IndexMismatchError, VectorIndex
 from ragqa.ingest import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, discover
 from ragqa.llm import LLMError, Message, get_llm
@@ -127,6 +128,50 @@ def search(
         preview = c.text[:300].replace("\n", " ")
         typer.echo(f"\n#{rank}  score={hit.score:.3f}  [{c.citation()}]  ({c.chunk_id})")
         typer.echo(f"    {preview}{'...' if len(c.text) > 300 else ''}")
+
+
+@app.command()
+def ask(
+    question: str = typer.Argument(..., help="Question to answer"),
+    k: int = typer.Option(6, "-k", help="Passages given to the LLM"),
+    mode: str = typer.Option("hybrid+rerank", help=f"Retrieval mode: {', '.join(MODES)}"),
+    filters: bool = typer.Option(
+        True, "--filters/--no-filters", help="Restrict to the company/period named"
+    ),
+    show_sources: bool = typer.Option(False, "--sources", help="Print every retrieved passage"),
+    index_dir: Path | None = typer.Option(None, help="Index folder"),
+) -> None:
+    """Answer a question from the documents, citing the passages used."""
+    s = get_settings()
+    directory = index_dir or s.index_dir
+    try:
+        embedder = get_embedder(s)
+        index = VectorIndex.load(directory, embedder)
+        retriever = Retrievers(index, embedder, directory, log=typer.echo).get(mode, filters)  # type: ignore[arg-type]
+        answer = QAPipeline(retriever, get_llm(s), k=k).ask(question)
+    except (FileNotFoundError, IndexMismatchError, LLMError, ValueError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1) from e
+
+    typer.echo(f"\n{answer.text}\n")
+    if answer.cited:
+        typer.echo("Sources:")
+        for n, hit in answer.cited_hits():
+            typer.echo(f"  [{n}] {hit.chunk.citation()}")
+    if answer.invalid_citations:
+        typer.echo(f"  (ignored citations to missing sources: {answer.invalid_citations})")
+    if answer.unsupported:
+        typer.echo("  Warning: the answer cites no source; treat it as unverified.")
+    if show_sources:
+        typer.echo("\nRetrieved passages:")
+        for n, hit in enumerate(answer.hits, 1):
+            mark = "*" if n in answer.cited else " "
+            typer.echo(f"{mark}[{n}] {hit.chunk.citation()}  ({hit.chunk.chunk_id})")
+            typer.echo("      " + hit.chunk.text[:300].replace("\n", " "))
+    typer.echo(
+        f"\n{answer.model} | {mode}, filters: {answer.filters} | "
+        f"retrieval {answer.retrieval_ms:.0f} ms, generation {answer.generation_ms / 1000:.1f} s"
+    )
 
 
 if __name__ == "__main__":

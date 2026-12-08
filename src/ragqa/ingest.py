@@ -80,8 +80,12 @@ class Chunk:
 
     @classmethod
     def from_dict(cls, d: dict) -> Chunk:
-        names = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in d.items() if k in names})
+        if d.keys() <= _CHUNK_FIELDS:  # the common case: written by to_dict()
+            return cls(**d)
+        return cls(**{k: v for k, v in d.items() if k in _CHUNK_FIELDS})
+
+
+_CHUNK_FIELDS = frozenset(f.name for f in fields(Chunk))
 
 
 # --- metadata ---------------------------------------------------------------
