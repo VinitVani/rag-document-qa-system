@@ -38,8 +38,15 @@ conversion: 1 crore = 10 million, 1 lakh = 100,000, 1 billion = 1,000 million. D
 convert between currencies; if the figures are in different currencies or for different \
 periods, say so.
 - If the sources disagree, say so and cite both.
+- If answering needs a figure the sources do not give (for example an employee count \
+for "profit per employee"), name the missing figure and stop. Never substitute a \
+different quantity, such as shares outstanding for employees.
+- Check units and periods before calculating: a quarter's figure is not a year's, and \
+"₹ in millions" is not crores.
 - If the sources do not contain the answer, reply with exactly: {NOT_FOUND}
-- Be concise: answer in one to four sentences."""
+- Write plain text: no LaTeX, no formulas in brackets. Show any arithmetic inline, \
+like "₹16,642 crore / 227,181 employees = ₹7.3 lakh per employee".
+- Be concise: answer in one to four sentences, plus any arithmetic."""
 
 _CITATION = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
 
