@@ -138,6 +138,9 @@ def ask(
     filters: bool = typer.Option(
         True, "--filters/--no-filters", help="Restrict to the company/period named"
     ),
+    decompose: bool = typer.Option(
+        True, "--decompose/--no-decompose", help="Split comparisons and ratios into sub-searches"
+    ),
     show_sources: bool = typer.Option(False, "--sources", help="Print every retrieved passage"),
     index_dir: Path | None = typer.Option(None, help="Index folder"),
 ) -> None:
@@ -148,11 +151,14 @@ def ask(
         embedder = get_embedder(s)
         index = VectorIndex.load(directory, embedder)
         retriever = Retrievers(index, embedder, directory, log=typer.echo).get(mode, filters)  # type: ignore[arg-type]
-        answer = QAPipeline(retriever, get_llm(s), k=k).ask(question)
+        llm = get_llm(s)
+        answer = QAPipeline(retriever, llm, k=k, planner=llm if decompose else None).ask(question)
     except (FileNotFoundError, IndexMismatchError, LLMError, ValueError) as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from e
 
+    if answer.sub_queries:
+        typer.echo("Searched for:\n" + "\n".join(f"  - {q}" for q in answer.sub_queries))
     typer.echo(f"\n{answer.text}\n")
     if answer.cited:
         typer.echo("Sources:")

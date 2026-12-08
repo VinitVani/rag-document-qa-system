@@ -122,7 +122,8 @@ def test_mask_periods_are_per_company():
         c("Wipro", "FY15", ""),
     ]
     f = parse_filters("revenue for the quarter ended March 31, 2015")
-    assert f.mask(chunks).tolist() == [True, False, True, False, False]
+    # Wipro's Q4 also searches its FY15 annual documents (the last chunk); HCLTech's Q3 not.
+    assert f.mask(chunks).tolist() == [True, False, True, False, True]
     f = parse_filters("Wipro annual results March 2015")
     assert f.mask(chunks).tolist() == [True, True, False, False, True]
 

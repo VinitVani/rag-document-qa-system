@@ -1,6 +1,6 @@
 """Query-aware metadata filters.
 
-The corpus holds 27 years of near-identical quarterly filings from two companies, so a
+The corpus holds 27 years of near-identical quarterly filings, so a
 question's company and period matter as much as its wording. A cross-encoder will happily
 rank "Q2 FY24 large deal bookings" above "Q2 FY27 large deal bookings" for a Q2 FY27
 question. This module reads the company, fiscal year and quarter out of the question and
@@ -26,13 +26,16 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ragqa.companies import companies as known_companies
+
 if TYPE_CHECKING:
     from ragqa.ingest import Chunk
 
-COMPANY_ALIASES = {
-    "Wipro": [r"\bwipro\b"],
-    "HCLTech": [r"\bhcl ?tech\b", r"\bhcl technologies\b", r"\bhcl\b"],
-}
+
+def company_aliases() -> dict[str, list[str]]:
+    """Company name -> regexes that find it in a question (from ragqa.companies)."""
+    return {name: c.patterns() for name, c in known_companies().items()}
+
 
 MONTHS = {
     m: i
@@ -81,18 +84,13 @@ def latest_fiscal_years(chunks: Sequence[Chunk], n: int = 2) -> dict[str, frozen
     return {company: frozenset(sorted(fys, key=fy_sort_key)[-n:]) for company, fys in years.items()}
 
 
-# company -> (first month of the April-March calendar, earlier fiscal-year start month)
-FISCAL_CALENDARS = {"HCLTech": ((2016, 4), 7)}
-
-
 def fy_quarter_for(month: int, year: int, company: str = "") -> tuple[str, str]:
     """Calendar month/year -> the company's (FYxx, Qn). September 2026 -> (FY27, Q2)."""
-    start = 4
-    if company in FISCAL_CALENDARS:
-        switch, earlier_start = FISCAL_CALENDARS[company]
-        if (year, month) < switch:
-            start = earlier_start
-    fy = year + 1 if month >= start else year
+    known = known_companies().get(company)
+    start = known.fiscal_year_start(year, month) if known else 4
+    # A fiscal year is named for the calendar year it ends in; one starting in January
+    # ends in the same year.
+    fy = year + 1 if start > 1 and month >= start else year
     quarter = (month - start) % 12 // 3 + 1
     return f"FY{fy % 100:02d}", f"Q{quarter}"
 
@@ -148,12 +146,20 @@ class QueryFilters:
                 (c.fiscal_year in self.fiscal_years for c in chunks), bool, len(chunks)
             )
         if self.quarters:
-            keep &= np.fromiter((c.quarter in self.quarters for c in chunks), bool, len(chunks))
+            # Year-end figures (headcount, annual profit) live in annual documents, which
+            # carry no quarter: a Q4 question also searches its year's annual documents.
+            q4 = "Q4" in self.quarters
+            keep &= np.fromiter(
+                (c.quarter in self.quarters or (q4 and not c.quarter) for c in chunks),
+                bool,
+                len(chunks),
+            )
         if self.periods:
             keep &= np.fromiter(
                 (
                     (c.company, c.fiscal_year, c.quarter) in self.periods
                     or (c.company, c.fiscal_year, "") in self.periods
+                    or (not c.quarter and (c.company, c.fiscal_year, "Q4") in self.periods)
                     for c in chunks
                 ),
                 bool,
@@ -165,7 +171,9 @@ class QueryFilters:
 def parse_filters(query: str) -> QueryFilters:
     q = query.lower()
     companies = {
-        name for name, patterns in COMPANY_ALIASES.items() if any(re.search(p, q) for p in patterns)
+        name
+        for name, patterns in company_aliases().items()
+        if any(re.search(p, q) for p in patterns)
     }
     years: set[str] = set()
     quarters: set[str] = set()
@@ -174,7 +182,7 @@ def parse_filters(query: str) -> QueryFilters:
     # "quarter ended September 30, 2026", "September 2026 quarter", "Sep 2026"
     wants_quarter = "quarter" in q or re.search(r"\bq[1-4]\b", q)
     for m in re.finditer(rf"\b({_MONTH_RE})\.?\s*(?:\d{{1,2}},?\s*)?((?:19|20)\d{{2}})\b", q):
-        for company in companies or COMPANY_ALIASES:
+        for company in companies or company_aliases():
             fy, quarter = fy_quarter_for(MONTHS[m.group(1)], int(m.group(2)), company)
             periods.add((company, fy, quarter if wants_quarter else ""))
 

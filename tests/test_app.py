@@ -84,13 +84,14 @@ def test_ask_shows_answer_and_sources(index_dir):
 
 def test_retrieval_only(index_dir):
     at = run_app()
-    at.sidebar.toggle[1].set_value(False)  # "Generate an answer"
+    at.toggle(key="generate").set_value(False)
     at.text_input(key="question").set_value("HCLTech revenue Q3 FY15")
     at.button[len(at.button) - 2].click()
     at.run()
     assert not at.exception, at.exception
     labels = [x.label for x in at.expander]
     assert labels and labels[0].startswith("[1] HCLTech")
+    assert not any("mock answer" in m.value for m in at.markdown)  # no LLM call
 
 
 def test_missing_index(tmp_path, monkeypatch):

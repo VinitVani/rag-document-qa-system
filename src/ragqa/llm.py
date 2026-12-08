@@ -64,6 +64,7 @@ class OpenAILLM(LLM):
         self._client = client
         self.model = model
         self.name = f"openai:{model}"
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
 
     def complete(self, messages: Sequence[Message], *, max_tokens: int = 2048) -> str:
         import openai
@@ -77,6 +78,10 @@ class OpenAILLM(LLM):
             )
         except openai.OpenAIError as e:
             raise LLMError(f"OpenAI request failed: {e}") from e
+        if getattr(resp, "usage", None):
+            self.usage["input_tokens"] += resp.usage.prompt_tokens or 0
+            self.usage["output_tokens"] += resp.usage.completion_tokens or 0
+        self.usage["calls"] += 1
         return resp.choices[0].message.content or ""
 
 

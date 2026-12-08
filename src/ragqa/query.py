@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from ragqa.filters import COMPANY_ALIASES
+from ragqa.filters import company_aliases
 
 # (everyday wording, filing terms to add). Only wording the filings themselves don't use:
 # expanding a term they do use ("profit", "employees", "dividend") just dilutes a precise
@@ -42,7 +42,7 @@ def expand(query: str) -> str:
 def for_company(query: str, company: str) -> str:
     """The query with every other company's name removed (case-insensitive)."""
     out = query
-    for name, patterns in COMPANY_ALIASES.items():
+    for name, patterns in company_aliases().items():
         if name == company:
             continue
         for p in patterns:
