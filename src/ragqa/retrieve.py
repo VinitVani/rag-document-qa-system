@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import Literal
 
@@ -202,6 +204,13 @@ class RerankRetriever(Retriever):
         return self.reranker.rerank(query, self.base.retrieve(query, self.depth, allowed), k)
 
 
+# Short documents that state each period's headline figures (revenue, net income,
+# headcount, attrition, cash) in a few lines. In a filtered search they compete with the
+# 20-F and annual report of the same year, which repeat the same terms hundreds of times
+# and fill most of the top 100, so a highlight list can rank below 150.
+SUMMARY_DOC_TYPES = ("press_release", "datasheet", "investor_presentation")
+
+
 class FilteredRetriever(Retriever):
     """Restricts any retriever to chunks matching the company/period named in the query.
 
@@ -212,9 +221,19 @@ class FilteredRetriever(Retriever):
     expanded with the filings' own terms first (see ragqa.query).
     """
 
-    def __init__(self, base: Retriever, chunks: Sequence[Chunk]) -> None:
+    def __init__(
+        self,
+        base: Retriever,
+        chunks: Sequence[Chunk],
+        summary_types: Sequence[str] = SUMMARY_DOC_TYPES,
+    ) -> None:
         self.base = base
         self.chunks = list(chunks)
+        self.summary = np.fromiter(
+            (c.doc_type in summary_types for c in self.chunks), bool, len(self.chunks)
+        )
+        self.q4 = np.fromiter((c.quarter == "Q4" for c in self.chunks), bool, len(self.chunks))
+        self._pages: dict[tuple[str, int], list[Chunk]] | None = None
         self.latest_years = latest_fiscal_years(self.chunks)
         companies = sorted({c.company for c in self.chunks})
         self.by_company = {
@@ -254,6 +273,80 @@ class FilteredRetriever(Retriever):
         for rank in range(share):
             merged += [hits[rank] for hits in per_company if rank < len(hits)]
         return merged[:k]
+
+    def retrieve_figure(self, query: str, k: int = 3) -> list[Hit]:
+        """Search for one headline figure: half the slots go to summary documents.
+
+        For focused lookups ("Wipro net income for fiscal year 2026"), as written by the
+        question planner. Results alternate between a search of summary documents (press
+        releases, datasheets, investor presentations) and the ordinary search, starting
+        with the summary search; a full-year question searches only the Q4 summaries.
+        Single questions don't use this: on the general gold
+        set it costs recall, because many answers are only in the long filings.
+        """
+        main = self.retrieve(query, k)
+        filters, fallback = self.last_filters, self.last_fallback
+        mask = self.summary
+        if filters is not None and not filters.is_empty() and not fallback:
+            mask = mask & filters.mask(self.chunks, self.latest_years)
+            if filters.fiscal_years and not filters.quarters and not filters.periods:
+                # A full-year figure: the year's totals are in the Q4 results, not Q1-Q3.
+                annual = mask & self.q4
+                mask = annual if annual.any() else mask
+        summary = self.retrieve(query, k, mask) if mask.any() else []
+        self.last_filters, self.last_fallback = filters, fallback
+        out: list[Hit] = []
+        seen: set[str] = set()
+        for pair in zip_longest(summary, main):
+            for hit in pair:
+                if hit is not None and hit.chunk.chunk_id not in seen and len(out) < k:
+                    seen.add(hit.chunk.chunk_id)
+                    out.append(hit)
+        return [self.widen(h) for h in out]
+
+    def widen(self, hit: Hit, max_chars: int = 4000) -> Hit:
+        """A summary-document hit, widened to the rest of its page (up to max_chars).
+
+        Highlight lists are split across chunks, so the chunk that matches the search
+        ("Results for the year ended March 31, 2026") is often the one before the figure
+        ("6. Net income for the year was ..."). Summary pages are short (median about
+        1,000 characters), so the whole page usually fits. Other hits are returned as-is.
+        """
+        if hit.chunk.doc_type not in SUMMARY_DOC_TYPES:
+            return hit
+        if self._pages is None:
+            self._pages = {}
+            for c in self.chunks:
+                if c.doc_type in SUMMARY_DOC_TYPES:
+                    self._pages.setdefault((c.doc_id, c.page), []).append(c)
+        page = self._pages.get((hit.chunk.doc_id, hit.chunk.page), [hit.chunk])
+        i = next((n for n, c in enumerate(page) if c.chunk_id == hit.chunk.chunk_id), 0)
+        lo, hi = i, i + 1
+        total = len(hit.chunk.text)
+        # Grow forward first (the figures follow the heading), then backward.
+        while True:
+            if hi < len(page) and total + len(page[hi].text) <= max_chars:
+                total += len(page[hi].text)
+                hi += 1
+            elif lo > 0 and total + len(page[lo - 1].text) <= max_chars:
+                lo -= 1
+                total += len(page[lo].text)
+            else:
+                break
+        if (lo, hi) == (i, i + 1):
+            return hit
+        text = page[lo].text
+        for c in page[lo + 1 : hi]:
+            text = join_overlapping(text, c.text)
+        return Hit(replace(hit.chunk, text=text), hit.score)
+
+
+def join_overlapping(a: str, b: str, max_overlap: int = 400) -> str:
+    """Concatenate two consecutive chunks, dropping the text they share."""
+    for n in range(min(max_overlap, len(a), len(b)), 0, -1):
+        if a.endswith(b[:n]):
+            return a + b[n:]
+    return a + "\n" + b
 
 
 class Retrievers:

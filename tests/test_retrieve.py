@@ -194,3 +194,64 @@ def test_filtered_retriever_reports_fallback():
     assert not r.last_fallback
     r.retrieve("Wipro revenue Q4 FY27")  # no such period in the corpus
     assert r.last_fallback
+
+
+def _doc_chunk(cid, doc, doc_type, quarter, text, page=1):
+    return Chunk(
+        cid,
+        doc,
+        "t",
+        doc_type,
+        f"{quarter} FY26".strip(),
+        page,
+        str(page),
+        text,
+        company="Wipro",
+        fiscal_year="FY26",
+        quarter=quarter,
+    )
+
+
+class _InOrder:
+    """Returns the allowed chunks in corpus order."""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def retrieve(self, query, k=5, allowed=None):
+        idx = [i for i in range(len(self.chunks)) if allowed is None or allowed[i]]
+        return [Hit(self.chunks[i], 1.0) for i in idx][:k]
+
+
+def test_retrieve_figure_reserves_slots_for_q4_summaries():
+    from ragqa.retrieve import FilteredRetriever
+
+    chunks = [
+        _doc_chunk("ar1", "ar", "annual_report", "", "net income discussion 1"),
+        _doc_chunk("ar2", "ar", "annual_report", "", "net income discussion 2"),
+        _doc_chunk("q1", "pr-q1", "press_release", "Q1", "net income for the quarter"),
+        _doc_chunk("q4", "pr-q4", "press_release", "Q4", "net income for the year"),
+    ]
+    f = FilteredRetriever(_InOrder(chunks), chunks)
+    ids = [h.chunk.chunk_id for h in f.retrieve_figure("Wipro net income for FY26", 3)]
+    assert ids == ["q4", "ar1", "ar2"]  # the Q4 summary first; Q1 is not a full-year source
+    assert f.last_filters is not None and f.last_filters.fiscal_years == {"FY26"}
+
+
+def test_widen_joins_the_rest_of_a_summary_page():
+    from ragqa.retrieve import FilteredRetriever, join_overlapping
+
+    assert join_overlapping("Results for the year: 1. Revenue", "1. Revenue 2. Net income") == (
+        "Results for the year: 1. Revenue 2. Net income"
+    )
+    chunks = [
+        _doc_chunk("c0", "pr", "press_release", "Q4", "Results for the year: 1. Revenue"),
+        _doc_chunk("c1", "pr", "press_release", "Q4", "1. Revenue 2. Net income was 132.0"),
+        _doc_chunk("c2", "pr", "press_release", "Q4", "Other page", page=2),
+        _doc_chunk("a0", "ar", "annual_report", "", "Long filing text"),
+    ]
+    f = FilteredRetriever(_InOrder(chunks), chunks)
+    wide = f.widen(Hit(chunks[0], 1.0))
+    assert wide.chunk.text == "Results for the year: 1. Revenue 2. Net income was 132.0"
+    assert wide.chunk.chunk_id == "c0"
+    assert f.widen(Hit(chunks[3], 1.0)).chunk.text == "Long filing text"  # not a summary doc
