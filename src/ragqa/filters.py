@@ -8,6 +8,13 @@ turns them into an allow-list of chunks.
 
 Indian fiscal years run April to March: FY27 = April 2026 to March 2027, so
 Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar.
+
+Not every company has always done so. HCLTech's fiscal year ran July to June until the
+Companies Act 2013 forced a March year end: FY15 = July 2014 to June 2015, then FY16 was a
+nine-month transition year (July 2015 to March 2016, quarters Q1-Q3), and from FY17 it is
+April to March. So a calendar date ("quarter ended March 31, 2015") resolves to a
+different (FY, quarter) label per company, while an explicit label ("Q3 FY15") is already
+in the company's own numbering and is matched as written.
 """
 
 from __future__ import annotations
@@ -50,10 +57,19 @@ MONTHS = {
 _MONTH_RE = "|".join(sorted(MONTHS, key=len, reverse=True))
 
 
-def fy_quarter_for(month: int, year: int) -> tuple[str, str]:
-    """Calendar month/year -> Indian fiscal (FYxx, Qn). September 2026 -> (FY27, Q2)."""
-    fy = year + 1 if month >= 4 else year
-    quarter = {4: 1, 5: 1, 6: 1, 7: 2, 8: 2, 9: 2, 10: 3, 11: 3, 12: 3}.get(month, 4)
+# company -> (first month of the April-March calendar, earlier fiscal-year start month)
+FISCAL_CALENDARS = {"HCLTech": ((2016, 4), 7)}
+
+
+def fy_quarter_for(month: int, year: int, company: str = "") -> tuple[str, str]:
+    """Calendar month/year -> the company's (FYxx, Qn). September 2026 -> (FY27, Q2)."""
+    start = 4
+    if company in FISCAL_CALENDARS:
+        switch, earlier_start = FISCAL_CALENDARS[company]
+        if (year, month) < switch:
+            start = earlier_start
+    fy = year + 1 if month >= start else year
+    quarter = (month - start) % 12 // 3 + 1
     return f"FY{fy % 100:02d}", f"Q{quarter}"
 
 
@@ -62,15 +78,19 @@ class QueryFilters:
     companies: frozenset[str] = field(default_factory=frozenset)
     fiscal_years: frozenset[str] = field(default_factory=frozenset)
     quarters: frozenset[str] = field(default_factory=frozenset)
+    # Calendar dates resolved per company: (company, FYxx, Qn or "").
+    periods: frozenset[tuple[str, str, str]] = field(default_factory=frozenset)
 
     def is_empty(self) -> bool:
-        return not (self.companies or self.fiscal_years or self.quarters)
+        return not (self.companies or self.fiscal_years or self.quarters or self.periods)
 
     def describe(self) -> str:
+        periods = sorted({f"{c} {q} {fy}".replace("  ", " ") for c, fy, q in self.periods})
         parts = [
             ", ".join(sorted(self.companies)),
             ", ".join(sorted(self.quarters)),
             ", ".join(sorted(self.fiscal_years)),
+            ", ".join(periods),
         ]
         return " | ".join(p for p in parts if p) or "none"
 
@@ -85,6 +105,16 @@ class QueryFilters:
             )
         if self.quarters:
             keep &= np.fromiter((c.quarter in self.quarters for c in chunks), bool, len(chunks))
+        if self.periods:
+            keep &= np.fromiter(
+                (
+                    (c.company, c.fiscal_year, c.quarter) in self.periods
+                    or (c.company, c.fiscal_year, "") in self.periods
+                    for c in chunks
+                ),
+                bool,
+                len(chunks),
+            )
         return keep
 
 
@@ -95,13 +125,14 @@ def parse_filters(query: str) -> QueryFilters:
     }
     years: set[str] = set()
     quarters: set[str] = set()
+    periods: set[tuple[str, str, str]] = set()
 
     # "quarter ended September 30, 2026", "September 2026 quarter", "Sep 2026"
+    wants_quarter = "quarter" in q or re.search(r"\bq[1-4]\b", q)
     for m in re.finditer(rf"\b({_MONTH_RE})\.?\s*(?:\d{{1,2}},?\s*)?((?:19|20)\d{{2}})\b", q):
-        fy, quarter = fy_quarter_for(MONTHS[m.group(1)], int(m.group(2)))
-        years.add(fy)
-        if "quarter" in q or re.search(r"\bq[1-4]\b", q):
-            quarters.add(quarter)
+        for company in companies or COMPANY_ALIASES:
+            fy, quarter = fy_quarter_for(MONTHS[m.group(1)], int(m.group(2)), company)
+            periods.add((company, fy, quarter if wants_quarter else ""))
 
     # "FY27", "FY 27", "FY'27", "FY2027", "fiscal 2027"
     for m in re.finditer(r"\b(?:fy\s*'?|fiscal(?: year)?\s*)((?:19|20)?\d{2})\b", q):
@@ -117,4 +148,6 @@ def parse_filters(query: str) -> QueryFilters:
         if re.search(rf"\b{word} quarter\b", q):
             quarters.add(f"Q{n}")
 
-    return QueryFilters(frozenset(companies), frozenset(years), frozenset(quarters))
+    return QueryFilters(
+        frozenset(companies), frozenset(years), frozenset(quarters), frozenset(periods)
+    )
