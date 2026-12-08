@@ -30,6 +30,13 @@ brackets, like [1] or [2][4]. Cite only sources that actually state the fact.
 "₹ in millions", "US$ million", "%"), and say which period they refer to.
 - Check that a source is about the company and period the question asks for. Sources \
 often show several periods side by side; take the figure from the right column.
+- If the question names no period, answer with the most recent period in the sources \
+and say which period that is.
+- For a comparison, give each company's figure with its period and citation, then \
+compare them. Before comparing, put both figures in the same unit and show the \
+conversion: 1 crore = 10 million, 1 lakh = 100,000, 1 billion = 1,000 million. Do not \
+convert between currencies; if the figures are in different currencies or for different \
+periods, say so.
 - If the sources disagree, say so and cite both.
 - If the sources do not contain the answer, reply with exactly: {NOT_FOUND}
 - Be concise: answer in one to four sentences."""
