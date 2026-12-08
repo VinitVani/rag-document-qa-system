@@ -1,0 +1,135 @@
+import numpy as np
+import pytest
+
+from ragqa.embeddings import MockEmbedder
+from ragqa.index import Hit, VectorIndex
+from ragqa.ingest import Chunk
+from ragqa.retrieve import (
+    BM25Retriever,
+    CrossEncoderReranker,
+    DenseRetriever,
+    FilteredRetriever,
+    HybridRetriever,
+    RerankRetriever,
+    rrf_fuse,
+    tokenize,
+)
+
+
+def _c(i, text, company="Wipro", period="Q2 FY27"):
+    return Chunk(
+        f"d{i}:p1:c0",
+        f"d{i}",
+        "Press release",
+        "press_release",
+        period,
+        1,
+        "1",
+        text,
+        company=company,
+        fiscal_year=period.split()[-1],
+        quarter=period.split()[0] if " " in period else "",
+    )
+
+
+CHUNKS = [
+    _c(0, "Large deal bookings were $674 million, down 58.6% QoQ."),
+    _c(1, "Large deal bookings were $1,626 million.", period="Q1 FY27"),
+    _c(2, "The gender pay parity ratio is 0.98.", period="FY26"),
+    _c(3, "HCLTech revenue grew 3.1% in constant currency.", company="HCLTech"),
+    _c(4, "Attrition was 14.2% on a trailing twelve month basis."),
+]
+
+
+def test_tokenize_keeps_numbers_and_decimals():
+    assert tokenize("Revenue of $2,611.5 million in Q2 FY27, up 16.5%") == [
+        "revenue",
+        "2611.5",
+        "million",
+        "q2",
+        "fy27",
+        "up",
+        "16.5",
+    ]
+
+
+def test_bm25_finds_exact_phrase_and_ignores_unknown_words():
+    bm25 = BM25Retriever(CHUNKS)
+    top = bm25.retrieve("gender pay parity ratio", k=2)
+    assert top[0].chunk.chunk_id == "d2:p1:c0"
+    assert bm25.retrieve("zzzunknownword", k=3) == []
+
+
+def test_bm25_uses_context_header():
+    # "HCLTech" only appears in the chunk's company field, i.e. its context header.
+    top = BM25Retriever(CHUNKS).retrieve("hcltech constant currency", k=1)
+    assert top[0].chunk.company == "HCLTech"
+
+
+def test_bm25_save_load(tmp_path):
+    BM25Retriever(CHUNKS).save(tmp_path / "bm25")
+    loaded = BM25Retriever.load(tmp_path / "bm25", CHUNKS)
+    assert loaded.retrieve("attrition", k=1)[0].chunk.chunk_id == "d4:p1:c0"
+
+
+def test_rrf_rewards_agreement():
+    a = [Hit(CHUNKS[0], 9.0), Hit(CHUNKS[1], 8.0), Hit(CHUNKS[2], 7.0)]
+    b = [Hit(CHUNKS[2], 0.9), Hit(CHUNKS[0], 0.8), Hit(CHUNKS[3], 0.7)]
+    fused = rrf_fuse([a, b], k=3)
+    # d0 is rank 1 + rank 2; d2 is rank 3 + rank 1; d1 appears in one list only.
+    assert [h.chunk.doc_id for h in fused] == ["d0", "d2", "d1"]
+    assert fused[0].score == pytest.approx(1 / 61 + 1 / 62)
+
+
+def test_hybrid_returns_k_unique():
+    emb = MockEmbedder()
+    dense = DenseRetriever(VectorIndex.build(CHUNKS, emb), emb)
+    hits = HybridRetriever(BM25Retriever(CHUNKS), dense, depth=5).retrieve("deal bookings", k=3)
+    assert len(hits) == 3
+    assert len({h.chunk.chunk_id for h in hits}) == 3
+
+
+class FakeCrossEncoder:
+    """Scores a pair by whether the chunk mentions the quarter asked about."""
+
+    def predict(self, pairs, batch_size=32):
+        return [1.0 if ("Q2 FY27" in q and "Q2 FY27" in t) else 0.0 for q, t in pairs]
+
+
+def test_rerank_reorders_by_cross_encoder_score():
+    # Base retriever ranks the Q1 chunk first; the reranker should promote Q2.
+    class Base:
+        def retrieve(self, query, k, allowed=None):
+            return [Hit(CHUNKS[1], 0.9), Hit(CHUNKS[0], 0.8)]
+
+    reranker = CrossEncoderReranker(model="fake", model_obj=FakeCrossEncoder())
+    hits = RerankRetriever(Base(), reranker, depth=10).retrieve("bookings in Q2 FY27", k=1)
+    assert hits[0].chunk.chunk_id == "d0:p1:c0"
+
+
+def test_rerank_empty():
+    reranker = CrossEncoderReranker(model="fake", model_obj=FakeCrossEncoder())
+    assert reranker.rerank("q", [], k=3) == []
+
+
+def test_filtered_retriever_restricts_to_named_period():
+    emb = MockEmbedder()
+    dense = DenseRetriever(VectorIndex.build(CHUNKS, emb), emb)
+    hits = FilteredRetriever(dense, CHUNKS).retrieve("Wipro large deal bookings Q1 FY27", k=3)
+    assert [h.chunk.chunk_id for h in hits] == ["d1:p1:c0"]  # only Q1 FY27 Wipro chunk
+
+
+def test_filtered_retriever_falls_back_when_nothing_matches():
+    bm25 = BM25Retriever(CHUNKS)
+    hits = FilteredRetriever(bm25, CHUNKS).retrieve("large deal bookings in FY05", k=2)
+    assert len(hits) == 2  # FY05 isn't in the corpus: search everything instead
+
+
+def test_bm25_and_dense_honour_mask():
+    emb = MockEmbedder()
+    allowed = np.array([False, True, False, False, False])
+    assert [h.chunk.doc_id for h in BM25Retriever(CHUNKS).retrieve("bookings", 5, allowed)] == [
+        "d1"
+    ]
+    dense = DenseRetriever(VectorIndex.build(CHUNKS, emb), emb)
+    assert [h.chunk.doc_id for h in dense.retrieve("bookings", 5, allowed)] == ["d1"]
