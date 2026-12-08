@@ -1,6 +1,6 @@
 import pytest
 
-from ragqa.filters import QueryFilters, fy_quarter_for, parse_filters
+from ragqa.filters import QueryFilters, fy_quarter_for, latest_fiscal_years, parse_filters
 from ragqa.ingest import Chunk
 
 
@@ -125,3 +125,37 @@ def test_mask_periods_are_per_company():
     assert f.mask(chunks).tolist() == [True, False, True, False, False]
     f = parse_filters("Wipro annual results March 2015")
     assert f.mask(chunks).tolist() == [True, True, False, False, True]
+
+
+@pytest.mark.parametrize(
+    ("query", "latest"),
+    [
+        ("Which company had a bigger cash reserve, Wipro or HCL Tech?", True),
+        ("What is Wipro's latest headcount?", True),
+        ("How many employees does HCLTech have now?", True),
+        ("Compare Wipro and HCL headcount in 2025-26", False),  # period named
+        ("What were Wipro's current assets?", False),  # accounting term, not recency
+        ("When was Azim Premji first appointed to Wipro's board?", False),
+    ],
+)
+def test_recency_default(query, latest):
+    assert parse_filters(query).latest is latest
+
+
+def test_latest_fiscal_years_and_mask():
+    def c(company, fy):
+        return Chunk("x", "x", "t", "d", "", 1, "1", "text", company=company, fiscal_year=fy)
+
+    chunks = [
+        c("Wipro", "FY99"),
+        c("Wipro", "FY26"),
+        c("Wipro", "FY27"),
+        c("HCLTech", "FY25"),
+        c("HCLTech", "FY24"),
+        c("HCLTech", "FY03"),
+        c("Wipro", ""),
+    ]
+    latest = latest_fiscal_years(chunks)
+    assert latest == {"Wipro": {"FY26", "FY27"}, "HCLTech": {"FY24", "FY25"}}
+    f = parse_filters("Who has more cash, Wipro or HCLTech?")
+    assert f.mask(chunks, latest).tolist() == [False, True, True, True, True, False, False]

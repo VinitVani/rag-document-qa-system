@@ -1,19 +1,19 @@
 # Retrieval evaluation
 
-77 questions, split `test`, 104,385 chunks, embedder `local:BAAI/bge-small-en-v1.5`. Generated 2026-12-08 11:41.
+77 questions, split `test`, 104,385 chunks, embedder `local:BAAI/bge-small-en-v1.5`. Generated 2026-12-08 12:38.
 
 | Config | recall@5 | mrr@10 | ndcg@5 | doc@5 | p50_ms |
 |---|---:|---:|---:|---:|---:|
 | bm25 | 0.675 | 0.569 | 0.436 | 0.688 | 2 |
-| bm25 +filters | 0.831 | 0.715 | 0.533 | 0.896 | 32 |
-| dense | 0.506 | 0.383 | 0.251 | 0.532 | 23 |
-| dense +filters | 0.688 | 0.509 | 0.363 | 0.792 | 44 |
-| hybrid | 0.649 | 0.505 | 0.345 | 0.636 | 19 |
-| hybrid +filters | 0.805 | 0.648 | 0.469 | 0.857 | 42 |
-| dense+rerank | 0.584 | 0.461 | 0.324 | 0.597 | 592 |
-| dense+rerank +filters | 0.805 | 0.657 | 0.475 | 0.870 | 752 |
-| hybrid+rerank | 0.740 | 0.597 | 0.440 | 0.701 | 514 |
-| hybrid+rerank +filters | 0.883 | 0.727 | 0.558 | 0.909 | 716 |
+| bm25 +filters | 0.831 | 0.715 | 0.533 | 0.896 | 29 |
+| dense | 0.506 | 0.383 | 0.251 | 0.532 | 36 |
+| dense +filters | 0.688 | 0.509 | 0.363 | 0.792 | 57 |
+| hybrid | 0.649 | 0.505 | 0.345 | 0.636 | 22 |
+| hybrid +filters | 0.805 | 0.648 | 0.469 | 0.857 | 46 |
+| dense+rerank | 0.584 | 0.461 | 0.324 | 0.597 | 696 |
+| dense+rerank +filters | 0.805 | 0.657 | 0.475 | 0.870 | 757 |
+| hybrid+rerank | 0.740 | 0.597 | 0.440 | 0.701 | 668 |
+| hybrid+rerank +filters | 0.883 | 0.727 | 0.558 | 0.909 | 809 |
 
 ## Breakdown for `hybrid+rerank +filters` (best MRR@10)
 

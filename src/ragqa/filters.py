@@ -20,6 +20,7 @@ in the company's own numbering and is matched as written.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -57,6 +58,29 @@ MONTHS = {
 _MONTH_RE = "|".join(sorted(MONTHS, key=len, reverse=True))
 
 
+# Words that ask for the present state when no period is named. Bare "current" is left
+# out: filings use it constantly as accounting jargon ("current assets").
+_RECENCY = re.compile(r"\b(latest|most recent|recently|currently|now|today|at present)\b")
+
+
+def fy_sort_key(fy: str) -> int:
+    """FY99 -> 1999, FY27 -> 2027; anything else sorts first."""
+    m = re.fullmatch(r"FY(\d{2})", fy)
+    if not m:
+        return 0
+    yy = int(m.group(1))
+    return 2000 + yy if yy < 50 else 1900 + yy
+
+
+def latest_fiscal_years(chunks: Sequence[Chunk], n: int = 2) -> dict[str, frozenset[str]]:
+    """Each company's n most recent fiscal years in the corpus."""
+    years: dict[str, set[str]] = {}
+    for c in chunks:
+        if fy_sort_key(c.fiscal_year):
+            years.setdefault(c.company, set()).add(c.fiscal_year)
+    return {company: frozenset(sorted(fys, key=fy_sort_key)[-n:]) for company, fys in years.items()}
+
+
 # company -> (first month of the April-March calendar, earlier fiscal-year start month)
 FISCAL_CALENDARS = {"HCLTech": ((2016, 4), 7)}
 
@@ -80,9 +104,17 @@ class QueryFilters:
     quarters: frozenset[str] = field(default_factory=frozenset)
     # Calendar dates resolved per company: (company, FYxx, Qn or "").
     periods: frozenset[tuple[str, str, str]] = field(default_factory=frozenset)
+    # No period named, but the question wants the present ("which has more cash?", "latest
+    # headcount"): restrict to each company's most recent fiscal years.
+    latest: bool = False
 
     def is_empty(self) -> bool:
-        return not (self.companies or self.fiscal_years or self.quarters or self.periods)
+        return not (
+            self.companies or self.fiscal_years or self.quarters or self.periods or self.latest
+        )
+
+    def names_period(self) -> bool:
+        return bool(self.fiscal_years or self.quarters or self.periods)
 
     def describe(self) -> str:
         periods = sorted({f"{c} {q} {fy}".replace("  ", " ") for c, fy, q in self.periods})
@@ -91,12 +123,24 @@ class QueryFilters:
             ", ".join(sorted(self.quarters)),
             ", ".join(sorted(self.fiscal_years)),
             ", ".join(periods),
+            "latest period" if self.latest else "",
         ]
         return " | ".join(p for p in parts if p) or "none"
 
-    def mask(self, chunks: list[Chunk]) -> np.ndarray:
+    def mask(
+        self,
+        chunks: Sequence[Chunk],
+        latest_years: dict[str, frozenset[str]] | None = None,
+    ) -> np.ndarray:
         """Boolean array: which chunks satisfy every constraint that was found."""
         keep = np.ones(len(chunks), dtype=bool)
+        if self.latest:
+            latest_years = latest_years if latest_years is not None else latest_fiscal_years(chunks)
+            keep &= np.fromiter(
+                (c.fiscal_year in latest_years.get(c.company, ()) for c in chunks),
+                bool,
+                len(chunks),
+            )
         if self.companies:
             keep &= np.fromiter((c.company in self.companies for c in chunks), bool, len(chunks))
         if self.fiscal_years:
@@ -148,6 +192,8 @@ def parse_filters(query: str) -> QueryFilters:
         if re.search(rf"\b{word} quarter\b", q):
             quarters.add(f"Q{n}")
 
+    names_period = bool(years or quarters or periods)
+    latest = not names_period and (len(companies) > 1 or bool(_RECENCY.search(q)))
     return QueryFilters(
-        frozenset(companies), frozenset(years), frozenset(quarters), frozenset(periods)
+        frozenset(companies), frozenset(years), frozenset(quarters), frozenset(periods), latest
     )

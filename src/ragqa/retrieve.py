@@ -21,9 +21,10 @@ from typing import Literal
 import numpy as np
 
 from ragqa.embeddings import Embedder
-from ragqa.filters import QueryFilters, parse_filters
+from ragqa.filters import QueryFilters, latest_fiscal_years, parse_filters
 from ragqa.index import Hit, VectorIndex
 from ragqa.ingest import Chunk
+from ragqa.query import expand, for_company
 
 Mode = Literal["bm25", "dense", "hybrid", "dense+rerank", "hybrid+rerank"]
 MODES: tuple[Mode, ...] = ("bm25", "dense", "hybrid", "dense+rerank", "hybrid+rerank")
@@ -206,11 +207,20 @@ class FilteredRetriever(Retriever):
 
     Falls back to the unfiltered search when the question names nothing, or when no chunk
     matches (e.g. a period the corpus doesn't cover), so filtering never empties a result.
+    A question naming several companies is searched once per company and the results are
+    interleaved, so one company cannot take every slot in a comparison. Queries are
+    expanded with the filings' own terms first (see ragqa.query).
     """
 
     def __init__(self, base: Retriever, chunks: Sequence[Chunk]) -> None:
         self.base = base
         self.chunks = list(chunks)
+        self.latest_years = latest_fiscal_years(self.chunks)
+        companies = sorted({c.company for c in self.chunks})
+        self.by_company = {
+            name: np.fromiter((c.company == name for c in self.chunks), bool, len(self.chunks))
+            for name in companies
+        }
         self.last_filters: QueryFilters | None = None
 
     def retrieve(self, query: str, k: int = 5, allowed: np.ndarray | None = None) -> list[Hit]:
@@ -218,12 +228,26 @@ class FilteredRetriever(Retriever):
         self.last_filters = filters
         mask = allowed
         if not filters.is_empty():
-            fmask = filters.mask(self.chunks)
+            fmask = filters.mask(self.chunks, self.latest_years)
             if allowed is not None:
                 fmask &= allowed
             if fmask.any():
                 mask = fmask
-        return self.base.retrieve(query, k, mask)
+        companies = [c for c in sorted(filters.companies) if c in self.by_company]
+        if len(companies) < 2:
+            return self.base.retrieve(expand(query), k, mask)
+
+        per_company = []
+        share = -(-k // len(companies))  # ceil
+        for name in companies:
+            cmask = self.by_company[name] if mask is None else mask & self.by_company[name]
+            if cmask.any():
+                sub = expand(for_company(query, name))
+                per_company.append(self.base.retrieve(sub, share, cmask))
+        merged: list[Hit] = []
+        for rank in range(share):
+            merged += [hits[rank] for hits in per_company if rank < len(hits)]
+        return merged[:k]
 
 
 class Retrievers:

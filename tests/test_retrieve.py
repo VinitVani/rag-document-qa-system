@@ -133,3 +133,34 @@ def test_bm25_and_dense_honour_mask():
     ]
     dense = DenseRetriever(VectorIndex.build(CHUNKS, emb), emb)
     assert [h.chunk.doc_id for h in dense.retrieve("bookings", 5, allowed)] == ["d1"]
+
+
+def test_filtered_retriever_balances_companies():
+    from ragqa.retrieve import FilteredRetriever
+
+    chunks = [
+        Chunk(
+            f"{co}{i}",
+            co,
+            "t",
+            "press_release",
+            "",
+            1,
+            "1",
+            f"cash {co} {i}",
+            company=co,
+            fiscal_year="FY27",
+        )
+        for co in ("Wipro", "HCLTech")
+        for i in range(5)
+    ]
+
+    class Ranked:
+        """Ranks every Wipro chunk above every HCLTech chunk."""
+
+        def retrieve(self, query, k=5, allowed=None):
+            idx = [i for i in range(len(chunks)) if allowed is None or allowed[i]]
+            return [Hit(chunks[i], 1.0) for i in idx][:k]
+
+    hits = FilteredRetriever(Ranked(), chunks).retrieve("Wipro or HCLTech: more cash?", 4)
+    assert [h.chunk.company for h in hits] == ["HCLTech", "Wipro", "HCLTech", "Wipro"]
